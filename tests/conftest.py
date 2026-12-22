@@ -19,6 +19,10 @@ import pytest  # noqa: E402
 
 import bullethell  # noqa: E402,F401 — garante a engine no sys.path
 
+# marca `deterministico` (engine 0.6+): num teste marcado, cada World.step roda proibindo
+# relógio e sorteio global (ver tests/test_determinismo.py)
+pytest_plugins = ["ouroboros.testing.pytest_plugin"]
+
 
 @pytest.fixture(scope="session")
 def data():

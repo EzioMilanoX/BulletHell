@@ -2028,6 +2028,50 @@ def gallery_catalog(data: GameData) -> list:
             if pid in host]
 
 
+def isolate_pattern(world, pid: int) -> None:
+    """Só os emitters do padrão `pid`; chefe e jogador invulneráveis. Chamado
+    antes de cada passo (fases e gimmicks podem recriar emitters)."""
+    ep = world.get_pool("emitter")
+    if ep.count:
+        ev = ep.active_view()
+        doomed = [int(ev["self"][k]) for k in range(ep.count)
+                  if int(ev["pattern_id"][k]) != pid]
+        for h in doomed:
+            world.destroy_entity(h)
+    bp = world.get_pool("boss")
+    if bp.count:
+        bv = bp.active_view()
+        bv["invuln"][: bp.count] = 1
+        bv["hp"][: bp.count] = np.maximum(bv["hp"][: bp.count], 1.0)
+    pl = world.get_pool("player")
+    if pl.count:
+        pl.active_view()["invuln_t"][: pl.count] = 999.0
+
+
+def pattern_world(data: GameData, input_provider, entry: tuple, diff: str = "normal"):
+    """Um World com um padrão sozinho (`entry` = item de `gallery_catalog`): o
+    chefe que o usa primeiro, levado até a fase dele, só com aquele emitter e
+    sem as balas que a subida de fase soltou. É o mundo da galeria de padrões
+    e do teste "existe corredor?" (tests/test_corredor.py)."""
+    pid, _, host, phase = entry
+    world = build_world(data, input_provider, boss_name=host,
+                        weapon_name="padrao", skill_name="none", difficulty=diff)
+    bdef = data.bosses[sid(host)]
+    bp = world.get_pool("boss")
+    if phase > 0 and bp.count:          # leva o chefe até a fase do padrão
+        bv = bp.active_view()
+        bv["hp"][0] = bv["max_hp"][0] * max(0.001, bdef.phases[phase - 1].hp_above - 0.005)
+        for _ in range(len(bdef.phases)):
+            if int(bp.active_view()["phase_idx"][0]) >= phase:
+                break
+            world.step(1 / 60)
+    isolate_pattern(world, pid)
+    eb = world.get_pool("enemy_bullet")       # o que a subida de fase soltou
+    for h in eb.active_view()["self"][: eb.count].tolist():
+        world.destroy_entity(int(h))
+    return world
+
+
 class PatternGalleryScene(IScene):
     """SEÇÃO DE TESTE › GALERIA DE PADRÕES: um padrão por vez, sozinho e em
     loop, no chefe e na fase onde ele aparece primeiro -- o chefe fica
@@ -2050,48 +2094,14 @@ class PatternGalleryScene(IScene):
 
     def _load(self) -> None:
         app = self._app
-        pid, _, host, phase = self.current
-        world = build_world(app._data, app._input, boss_name=host,
-                            weapon_name="padrao", skill_name="none",
-                            difficulty=app.sel.get("diff", "normal"))
-        bdef = app._data.bosses[sid(host)]
-        bp = world.get_pool("boss")
-        if phase > 0 and bp.count:          # leva o chefe até a fase do padrão
-            bv = bp.active_view()
-            bv["hp"][0] = bv["max_hp"][0] * max(0.001, bdef.phases[phase - 1].hp_above - 0.005)
-            for _ in range(len(bdef.phases)):
-                if int(bp.active_view()["phase_idx"][0]) >= phase:
-                    break
-                world.step(1 / 60)
-        self._isolate(world)
-        eb = world.get_pool("enemy_bullet")       # o que a subida de fase soltou
-        for h in eb.active_view()["self"][: eb.count].tolist():
-            world.destroy_entity(int(h))
+        world = pattern_world(app._data, app._input, self.current,
+                              app.sel.get("diff", "normal"))
         self.t = 0.0
         app._screen_shake = ScreenShake()
         app._particles = ParticleStorage(capacity=1024)
         app._r.set_camera_offset(0.0, 0.0)
         app._reset_graze_feedback(world)
         app.game_loop.replace_world(world)
-
-    def _isolate(self, world) -> None:
-        """Só os emitters do padrão atual; chefe e jogador invulneráveis."""
-        pid = self.current[0]
-        ep = world.get_pool("emitter")
-        if ep.count:
-            ev = ep.active_view()
-            doomed = [int(ev["self"][k]) for k in range(ep.count)
-                      if int(ev["pattern_id"][k]) != pid]
-            for h in doomed:
-                world.destroy_entity(h)
-        bp = world.get_pool("boss")
-        if bp.count:
-            bv = bp.active_view()
-            bv["invuln"][: bp.count] = 1
-            bv["hp"][: bp.count] = np.maximum(bv["hp"][: bp.count], 1.0)
-        pl = world.get_pool("player")
-        if pl.count:
-            pl.active_view()["invuln_t"][: pl.count] = 999.0
 
     def update(self, world, delta_time: float) -> None:
         app = self._app
@@ -2108,7 +2118,7 @@ class PatternGalleryScene(IScene):
             app._play("ui_move", 0.25)
             self._load()
             return
-        self._isolate(world)
+        isolate_pattern(world, self.current[0])
         world.step(delta_time)
         self.t += delta_time
         app._graze_feedback(world, delta_time)

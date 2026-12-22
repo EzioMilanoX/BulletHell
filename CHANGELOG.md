@@ -26,6 +26,15 @@ técnicos de cada fase ficam em `bullethell/MIGRATION.md`.
   `--render-video replay saida.mp4` grava o replay em vídeo pelo FFmpeg, os
   replays de `tests/replays/` viram teste e o CI roda em Linux e Windows. A
   seção de teste ganhou uma galeria de padrões.
+- Para quem desenvolve, testes novos: **existe corredor?** (cada um dos 65
+  padrões, sozinho por 15 s, tem de deixar uma saída para um jogador perfeito
+  que anda na velocidade da nave e não ziguezagueia; nenhum fecha a arena
+  hoje), **determinismo vigiado** (20 runs com teclas sorteadas gravadas e
+  reproduzidas, com a marca `deterministico` da engine barrando relógio e
+  sorteio global dentro do `World.step`, e uma conferência de que o jogo não
+  importa relógio, sorteio nem `hash()`) e os replays de `tests/replays/`
+  recusam run com modo de desenvolvedor e dizem o que mudou quando
+  dessincronizam.
 
 ## v2.1.0 (2026-11-26)
 

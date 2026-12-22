@@ -105,9 +105,15 @@ requirements-engine.txt  # a OuroborosEngine fixada por tag (CI/build)
 ## Testes e lint
 
 ```bash
-pytest              # headless (SDL "dummy"), ~20s
+pytest              # headless (SDL "dummy"), ~70s
 ruff check .
 ```
+
+Além das regras do jogo, a suíte vigia três coisas: se cada padrão deixa um
+corredor para a nave (`tests/test_corredor.py`), se o jogo continua
+determinístico com teclas sorteadas, sem relógio nem sorteio global nos
+sistemas (`tests/test_determinismo.py`, marca `deterministico` da engine), e
+os replays de referência de `tests/replays/`.
 
 O CI (`.github/workflows/ci.yml`) roda os dois em todo push/PR pra
 `main`; empurrar uma tag `vX.Y.Z` roda `release.yml` (testes + build do
