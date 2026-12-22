@@ -9,6 +9,9 @@ inteiro dentro de World.step().
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import numpy as np
 
 from ouroboros.bootstrap.audio_bank_loader import load_audio_bank
@@ -19,10 +22,12 @@ from ouroboros.core.memory.component_pool import intersect_entity_indices
 from ouroboros.core.particle_storage import ParticleStorage
 
 from bullethell.composition import build_world
-from bullethell.game_systems import PLAYER_HIT_R, RUSH_ORDERS
+from bullethell.game_systems import PLAYER_GRAZE_R, PLAYER_HIT_R, RUSH_ORDERS
 from bullethell.ids import sid
 from bullethell import __version__
 from bullethell.loaders import DATA_DIR, GameData, load_all
+from bullethell.replays import (cfg_from_meta, content_hash, is_historical, list_replays,
+                                run_meta, save_run)
 from bullethell.schemas import SCREEN_H, SCREEN_W
 
 # ---------------------------------------------------------------------------
@@ -36,8 +41,12 @@ from bullethell.schemas import SCREEN_H, SCREEN_W
 # Ações lidas pelos sistemas de gameplay durante PLAYING (game_systems.py:
 # SkillSystem/PlayerControlSystem/WeaponFireSystem/FuseSystem/ChakramSystem).
 # A ORDEM é a dos bits gravados: só acrescente no fim.
+# weapon_1..weapon_10 (troca de arma pelas teclas 1-0, WeaponFireSystem) entraram
+# depois: antes, uma run com troca de arma dessincronizava no replay.
 REPLAY_ACTIONS = ("move_up", "move_down", "move_left", "move_right",
-                  "fire", "skill", "toggle_plus", "toggle_skill_plus")
+                  "fire", "skill", "toggle_plus", "toggle_skill_plus",
+                  "weapon_1", "weapon_2", "weapon_3", "weapon_4", "weapon_5",
+                  "weapon_6", "weapon_7", "weapon_8", "weapon_9", "weapon_10")
 # Pools conferidas pelo hash de dessincronização (1x por segundo): o estado
 # de gameplay. Ficam de fora as que a apresentação drena (particle_request,
 # a máscara de sfx do clock).
@@ -46,12 +55,19 @@ REPLAY_HASH_POOLS = ("transform", "velocity", "player", "boss", "stats",
 REPLAY_HASH_EVERY = 60
 REPLAY_CAPACITY = 60 * 60 * 15        # 15 min a 60 FPS pré-alocados
 
+# Graze que se ouve: estalo curto com intervalo mínimo (chute) e volume abaixo
+# dos avisos dos chefes (os sfx de jogo tocam a 0.45); o anel de graze pisca.
+GRAZE_SFX_GAP = 0.05
+GRAZE_SFX_VOLUME = 0.15
+GRAZE_FLASH_T = 0.12
+
 # ---------------------------------------------------------------------------
 # Estados / catálogos dos menus
 # ---------------------------------------------------------------------------
 (MENU_MAIN, MENU_MODE, MENU_DIFF, MENU_BOSS, MENU_SKILL, MENU_WEAPON,
  MENU_MUT, PLAYING, WIN, GAMEOVER, MENU_ACH, MENU_RECORDS,
  MENU_SETTINGS, REPLAYING, MENU_TEST) = range(15)
+MENU_REPLAYS, MENU_GALLERY = 15, 16
 
 # Conquistas persistidas em save_ecs.json: (id, nome, descrição, recompensa,
 # secreta, progresso). `progresso` = (chave, alvo) para as com barra —
@@ -116,6 +132,8 @@ SFX_MAP = [(1, "hit"), (2, "boom"), (4, "emp"), (8, "shield"), (16, "mine")]
 # As cores seguem a paleta do legado item a item (main.py: _DIFF_COLORS,
 # _BOSS_COLORS, _SKILL_COLORS, _WEAPON_COLORS, _MUTATOR_COLORS) — usadas na
 # barra do card, no título do painel direito e na seta do cursor.
+# JOGAR AGORA: só na primeira abertura (save sem runs), em destaque no topo
+QUICK_ITEM = ("quick", "JOGAR AGORA", (245, 197, 24))
 MAIN_ITEMS = [("play", "JOGAR", (80, 220, 80)),
               ("ach", "CONQUISTAS", (255, 200, 40)),
               ("records", "REGISTROS", (80, 200, 140)),
@@ -206,6 +224,10 @@ CLASSIC_BOSSES = [b for b in BOSSES if b[0] in CLASSIC_BOSS_NAMES]
 # ligado, num botão próprio no menu principal — não mistura com
 # CLASSIC_BOSSES (ver MENU_TEST/_main_items).
 TEST_BOSSES = [b for b in BOSSES if b[0] not in CLASSIC_BOSS_NAMES]
+# primeiro item da SEÇÃO DE TESTE: a galeria de padrões (PatternGalleryScene)
+GALLERY_ITEM = ("GALERIA DE PADRÕES", (255, 60, 200),
+                ("Cada padrão sozinho, em loop, com a hitbox e o",
+                 "raio de graze à vista. Setas trocam o padrão."))
 
 SKILLS = [("none", "NENHUMA", ("Confie apenas nos reflexos.",), (64, 64, 64)),
           ("dash", "DASH",
@@ -345,8 +367,15 @@ class GameApp:
     para poder intercalar menus e gameplay)."""
 
     def __init__(self, renderer, input_provider, audio_engine,
-                 data: GameData, save_data: dict | None = None) -> None:
+                 data: GameData, save_data: dict | None = None,
+                 files_dir=None) -> None:
         self._r = renderer
+        # pasta ao lado do save onde o jogo grava `replays/` e o registro de
+        # dano (`mortes.jsonl`); None (testes, --verify-replay) = não grava nada
+        self.files_dir = Path(files_dir) if files_dir is not None else None
+        # "JOGAR AGORA" no menu principal: main_ecs.py liga na primeira
+        # abertura (save sem nenhuma run) e some depois da primeira partida
+        self.quick_play = False
         self._input = input_provider
         self._audio = audio_engine
         self._data = data
@@ -394,6 +423,20 @@ class GameApp:
                                      game_version=__version__)
         self._last_cfg: dict | None = None
         self._replay_input: ReplayInputProvider | None = None
+        self._content = content_hash()      # vai no meta de cada replay
+        self._replay_current = None         # o Replay sendo reproduzido
+        self._replay_from_file = False      # veio da lista (não da última run)
+        self._replay_historical = False     # outra versão/conteúdo: não confere
+        # registro de dano da run (morte por padrão): eventos + segundos de
+        # tela de cada padrão, gravados em `mortes.jsonl` no fim da run
+        self._hit_log: list = []
+        self._pattern_time: dict = {}
+        self._lives_before = 0
+        self._run_dev = False               # dev mode ligado em algum momento
+        # retorno do graze (estalo + anel) e hitbox no foco
+        self._graze_seen = 0
+        self._graze_cd = 0.0
+        self.graze_flash_t = 0.0
         self.achieved: set = set(self.save.get("achievements", []))
         self.new_achievements: list = []
         # dev overlay (legado: sequência secreta W W S S A D A D, main.py:
@@ -477,6 +520,7 @@ class GameApp:
             if mtime > self._data_mtime:
                 self._data_mtime = mtime
                 self._data = load_all()          # vale pra PRÓXIMA partida
+                self._content = content_hash()
                 self.dev_flash_t = 2.0
                 self.dev_flash_msg = "BALANCE RELOADED"
         if self.state != PLAYING or self.world is None:
@@ -640,7 +684,25 @@ class GameApp:
         items = list(MAIN_ITEMS)
         if self.dev_mode:
             items.insert(1, ("test", "SEÇÃO DE TESTE", (255, 60, 200)))
+        if self.quick_play and not self.totals["runs"]:
+            items.insert(0, QUICK_ITEM)
         return items
+
+    def _quick_diff(self) -> str:
+        """A dificuldade do JOGAR AGORA: NORMAL, ou a mais alta liberada
+        abaixo dela (um save novo só tem FÁCIL)."""
+        k = [d[0] for d in DIFFS].index("normal")
+        while k > 0 and self._diff_locked(k):
+            k -= 1
+        return DIFFS[k][0]
+
+    def quick_start(self) -> None:
+        """JOGAR AGORA: clássico, chefe clássico, arma e habilidade padrão,
+        sem mutadores -- a partida começa sem passar pelo assistente."""
+        self.sel.update(mode="classic", boss="classic", diff=self._quick_diff(),
+                        skill="none", skill_plus=False, weapon="padrao",
+                        weapon_plus=False, muts=set())
+        self.start_game()
 
     def _achievement_progress(self, key: str) -> int:
         """Valor atual do contador de progresso (save persistido + total
@@ -687,10 +749,17 @@ class GameApp:
                            self.sel["boss"])
         self.intro_t = 0.0 if mode == "waves" else 2.4
         self.run_t = 0.0
-        self.replay.start(seed=0)         # nova gravação (legado: W — replay)
         self._last_cfg = {"boss": self.sel["boss"], "weapon": weapon,
                           "skill": skill, "muts": muts, "mode": mode,
                           "diff": self.sel["diff"]}
+        # nova gravação (legado: W — replay); o meta remonta a partida a
+        # partir do arquivo (lista de replays, --verify-replay)
+        self.replay.start(seed=0, meta=run_meta(self._last_cfg, self._content))
+        self._hit_log = []
+        self._pattern_time = {}
+        self._run_dev = self.dev_mode
+        self._reset_graze_feedback(new_world)
+        self._lives_before = self._player_lives(new_world)
         # reset_scenes (nao push_scene): comeca uma partida e um modo novo
         # inteiro, nao um overlay temporario sobre o que tava rodando --
         # troca o World, e substitui a pilha inteira por so a cena de
@@ -703,20 +772,39 @@ class GameApp:
     # ------------------------------------------------------------------
     # replay (legado: ReplayRecorder — hoje ouroboros.bootstrap.replay)
     # ------------------------------------------------------------------
-    def _start_replay(self) -> None:
-        if not self.replay or self._last_cfg is None:
-            return
-        cfg = self._last_cfg
-        self._replay_input = ReplayInputProvider(self.replay.replay())
-        new_world = build_world(
-            self._data, self._replay_input, boss_name=cfg["boss"],
-            weapon_name=cfg["weapon"], skill_name=cfg["skill"],
-            mutators=cfg["muts"], mode=cfg["mode"],
-            difficulty=cfg["diff"], arcade=True)
+    def _start_replay(self, replay=None) -> bool:
+        """Reproduz `replay` (um `Replay` de arquivo, da lista) ou, sem
+        argumento, a última run gravada nesta sessão. Devolve se começou
+        (falso: nada gravado, ou meta que não remonta a partida)."""
+        if replay is None:
+            if not self.replay or self._last_cfg is None:
+                return False
+            replay = self.replay.replay()
+            cfg = self._last_cfg
+            from_file = False
+        else:
+            cfg = cfg_from_meta(replay.meta)
+            if cfg is None:
+                return False
+            from_file = True
+        self._replay_input = ReplayInputProvider(replay)
+        try:
+            new_world = build_world(
+                self._data, self._replay_input, boss_name=cfg["boss"],
+                weapon_name=cfg["weapon"], skill_name=cfg["skill"],
+                mutators=cfg["muts"], mode=cfg["mode"],
+                difficulty=cfg["diff"], arcade=True)
+        except (KeyError, ValueError):     # chefe/arma de outra versão
+            return False
+        self._replay_current = replay
+        self._replay_from_file = from_file
+        self._replay_historical = is_historical(replay, self._content)
         self.run_t = 0.0
         self.intro_t = 0.0                # legado: replay não mostra intro
+        self._reset_graze_feedback(new_world)
         self.game_loop.replace_world(new_world)
         self.game_loop.reset_scenes(ReplayScene(self))
+        return True
 
     def _replay_end(self, scene: "ReplayScene") -> None:
         """Fim dos frames gravados (ou ESC): WIN se o boss morreu nesse
@@ -727,15 +815,147 @@ class GameApp:
         dead = (not bp.count) or \
             float(np.sum(bp.active_view()["hp"][: bp.count])) <= 0.0
         which = WIN if dead else GAMEOVER
+        if self._replay_from_file:         # números do replay, não da última run
+            st = self.world.get_pool("stats").active_view()
+            pl = self.world.get_pool("player")
+            graze = int(pl.active_view()["graze"][0]) if pl.count else 0
+            self.end_stats = (int(st["kills"][0]), int(st["deaths"][0]), graze)
         self.game_loop.push_scene(EndScreenScene(self, scene, which))
 
     def _render_replay_tag(self) -> None:
         ri = self._replay_input
         # dessincronizou = o replay deixou de ser a run gravada (ex.: cheat do
         # dev mode na gravação, ou bug de determinismo) — avisa em vez de
-        # mostrar uma partida que não aconteceu como se fosse ela
-        tag = "REPLAY (DESSINCRONIZOU)" if ri is not None and ri.desynced else "REPLAY"
+        # mostrar uma partida que não aconteceu como se fosse ela. Replay de
+        # outra versão/conteúdo: as regras mudaram, divergir é esperado.
+        if self._replay_historical:
+            tag = "REPLAY (HISTÓRICO, NÃO CONFERE)"
+        elif ri is not None and ri.desynced:
+            tag = "REPLAY (DESSINCRONIZOU)"
+        else:
+            tag = "REPLAY"
         self._r.draw_text(SCREEN_W - 14, 14, tag, 14, RED, anchor="topright")
+
+    # ------------------------------------------------------------------
+    # morte por padrão + graze que se ouve + hitbox no foco (apresentação:
+    # só lê o World depois do step, nunca escreve nele)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _player_lives(world) -> int:
+        pl = world.get_pool("player")
+        return int(pl.active_view()["lives"][0]) if pl.count else 0
+
+    def _active_patterns(self, world) -> list:
+        """(pattern_id) dos emitters dos chefes vivos, sem repetição."""
+        ep = world.get_pool("emitter")
+        bp = world.get_pool("boss")
+        if not ep.count or not bp.count:
+            return []
+        roots = bp.active_entity_indices()
+        ev = ep.active_view()
+        out = []
+        for k in range(ep.count):                      # ≤32 emitters
+            if int(ev["root"][k]) in roots:
+                pid = int(ev["pattern_id"][k])
+                if pid not in out:
+                    out.append(pid)
+        return out
+
+    def _pattern_name(self, pid: int) -> str:
+        pat = self._data.patterns.get(pid)
+        return pat.name if pat is not None else f"?{pid}"
+
+    def _track_damage(self, world, dt: float) -> None:
+        """Depois do `world.step` da partida: soma o tempo de tela de cada
+        padrão ativo e, se o jogador perdeu vida neste quadro, anota o dano
+        com chefe, fase, padrões ativos, dificuldade e arma."""
+        pats = self._active_patterns(world)
+        for pid in pats:
+            self._pattern_time[pid] = self._pattern_time.get(pid, 0.0) + dt
+        lives = self._player_lives(world)
+        if lives < self._lives_before:
+            bp = world.get_pool("boss")
+            boss, fase = "", 0
+            if bp.count:
+                bv = bp.active_view()
+                boss = self._boss_def_name(int(bv["boss_id"][0]))
+                fase = int(bv["phase_idx"][0]) + 1
+            pl = world.get_pool("player")
+            wdef = self._data.weapons.get(int(pl.active_view()["weapon_id"][0])) \
+                if pl.count else None
+            self._hit_log.append({
+                "tipo": "dano", "t": round(self.run_t, 2),
+                "modo": (self._last_cfg or {}).get("mode", ""),
+                "dif": (self._last_cfg or {}).get("diff", ""), "chefe": boss, "fase": fase,
+                "padroes": [self._pattern_name(p) for p in pats],
+                "arma": wdef.name if wdef is not None else "",
+                "perdeu": self._lives_before - lives, "vidas": lives})
+        self._lives_before = lives
+
+    def _boss_def_name(self, boss_id: int) -> str:
+        bdef = self._data.bosses.get(boss_id)
+        return bdef.name if bdef is not None else f"?{boss_id}"
+
+    def _write_hit_log(self, outcome: str) -> None:
+        """Acrescenta a run em `mortes.jsonl` (uma linha por dano + uma de
+        resumo com os segundos de tela por padrão). Ver
+        tools/mortes_por_padrao.py para o ranking."""
+        if self.files_dir is None or self._last_cfg is None:
+            return
+        cfg = self._last_cfg
+        resumo = {"tipo": "run", "versao": __version__, "conteudo": self._content,
+                  "resultado": outcome, "duracao": round(self.run_t, 2),
+                  "modo": cfg["mode"], "dif": cfg["diff"], "chefe": cfg["boss"],
+                  "arma": cfg["weapon"], "habilidade": cfg["skill"],
+                  "mutadores": sorted(cfg["muts"]), "dev": self._run_dev,
+                  "danos": len(self._hit_log),
+                  "tempo_por_padrao": {self._pattern_name(p): round(s, 2)
+                                       for p, s in sorted(self._pattern_time.items())}}
+        try:
+            self.files_dir.mkdir(parents=True, exist_ok=True)
+            with open(self.files_dir / "mortes.jsonl", "a", encoding="utf-8") as f:
+                for ev in self._hit_log:
+                    f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+                f.write(json.dumps(resumo, ensure_ascii=False) + "\n")
+        except OSError:
+            pass                           # custa o registro, não a run
+
+    def _reset_graze_feedback(self, world) -> None:
+        pl = world.get_pool("player")
+        self._graze_seen = int(pl.active_view()["graze"][0]) if pl.count else 0
+        self._graze_cd = 0.0
+        self.graze_flash_t = 0.0
+
+    def _graze_feedback(self, world, dt: float) -> None:
+        """Estalo curto (no máximo 1 a cada GRAZE_SFX_GAP s, volume abaixo dos
+        avisos) e o anel de graze piscando quando o contador sobe."""
+        self._graze_cd = max(0.0, self._graze_cd - dt)
+        self.graze_flash_t = max(0.0, self.graze_flash_t - dt)
+        pl = world.get_pool("player")
+        if not pl.count:
+            return
+        g = int(pl.active_view()["graze"][0])
+        if g > self._graze_seen:
+            self.graze_flash_t = GRAZE_FLASH_T
+            if self._graze_cd <= 0.0:
+                self._play("graze", GRAZE_SFX_VOLUME)
+                self._graze_cd = GRAZE_SFX_GAP
+        self._graze_seen = g
+
+    def _focus_active(self) -> bool:
+        """A habilidade FOCO segurada e com energia (a câmera lenta ligada)."""
+        replaying = self.state == REPLAYING
+        if replaying and self._replay_current is not None:
+            skill = str(self._replay_current.meta.get("skill", ""))
+        else:
+            skill = (self._last_cfg or {}).get("skill", "")
+        if not skill.startswith("focus"):
+            return False
+        inp = self._replay_input if replaying else self._input
+        if inp is None or not inp.is_action_held("skill"):
+            return False
+        pl = self.world.get_pool("player")
+        return bool(pl.count) and float(pl.active_view()["focus_en"][0]) > 0.0
 
     def _pump_sfx(self) -> None:
         """Toca os eventos sonoros marcados pelos sistemas e limpa a máscara."""
@@ -766,6 +986,14 @@ class GameApp:
         self._pull_mastery()
         self._check_achievements(outcome, lives, graze)
         self._apply_progression(outcome)
+        # arquivos da run (fim de run, fora do World.step): o replay em
+        # replays/ultimas (e em replays/melhores, se for a vitória mais
+        # rápida) e o registro de dano em mortes.jsonl
+        self.replay.meta.update(outcome=outcome, run_t=round(self.run_t, 2),
+                                dev=self._run_dev)
+        if self.files_dir is not None:
+            save_run(self.replay.replay(), self.files_dir / "replays", self._content)
+        self._write_hit_log(outcome)
 
     def _pull_mastery(self) -> None:
         """Junta os contadores de mastery da run (pool `mastery`) ao save
@@ -1085,8 +1313,11 @@ class GameApp:
                         skill.upper() + ("+" if self.sel["skill_plus"] else ""),
                         14, MUTED, anchor="topright")
         r.draw_text(96, SCREEN_H - 26, "VIDAS", 13, MUTED)
-        if self.save.get("settings", {}).get("show_hitbox", False):
+        if self.save.get("settings", {}).get("show_hitbox", False) \
+                or self._focus_active():
             self._render_hitbox_debug()
+        if self.graze_flash_t > 0.0:
+            self._render_graze_ring(self.graze_flash_t / GRAZE_FLASH_T)
 
     def _render_hitbox_debug(self) -> None:
         """Tela SISTEMA › Mostrar Hitbox: raio de colisão real do jogador
@@ -1103,6 +1334,24 @@ class GameApp:
         px = float(tv["position_x"][prow]); py = float(tv["position_y"][prow])
         hr = PLAYER_HIT_R
         self._r.draw_ui_rect(px - hr, py - hr, hr * 2, hr * 2, (0, 255, 200, 110))
+
+    def _player_xy(self):
+        pl = self.world.get_pool("player")
+        pi = pl.active_entity_indices()
+        if not pi.size:
+            return None
+        tp = self.world.get_pool("transform")
+        tv = tp.active_view()
+        prow = tp.dense_row_of(int(pi[0]))
+        return float(tv["position_x"][prow]), float(tv["position_y"][prow])
+
+    def _render_graze_ring(self, frac: float) -> None:
+        """O anel do raio de graze (PLAYER_GRAZE_R) piscando ao raspar."""
+        xy = self._player_xy()
+        if xy is None:
+            return
+        a = int(60 + 150 * max(0.0, min(1.0, frac)))
+        self._r.draw_ui_circle(xy[0], xy[1], PLAYER_GRAZE_R, (255, 240, 140, a), 2)
 
     def _active_pattern_text(self, boss_pool) -> str:
         """Nome do(s) padrão(ões) ativo(s) do boss para a barra de HP
@@ -1206,7 +1455,9 @@ class MainMenuScene(IScene):
     def _confirm(self, k: int) -> None:
         app = self._app
         dest = self._items()[k][0]
-        if dest == "play":
+        if dest == "quick":
+            app.quick_start()
+        elif dest == "play":
             app.game_loop.push_scene(WizardScene(app))
         elif dest == "test":
             app.game_loop.push_scene(WizardScene(app, start_step=MENU_TEST))
@@ -1229,13 +1480,22 @@ class MainMenuScene(IScene):
         items = self._items()
         card_w, ih, gap = 360, 62, 12
         top = 240
-        for k, (_, label, col) in enumerate(items):
+        for k, (item_id, label, col) in enumerate(items):
             y = top + k * (ih + gap)
             sel = k == self.cursor
             bg = (22, 22, 40, 255) if sel else (12, 12, 20, 255)
             r.draw_ui_rect(cx - card_w / 2, y, card_w, ih, bg)
             bar = col if sel else tuple(c // 3 for c in col)
             r.draw_ui_rect(cx - card_w / 2, y, 4, ih, (*bar, 255))
+            if item_id == "quick":          # o destaque da primeira abertura
+                r.draw_ui_rect(cx - card_w / 2, y, card_w, 2, (*col, 255))
+                r.draw_text(cx - card_w / 2 + 22, y + 8, label, 18, (*col, 255))
+                r.draw_text(cx - card_w / 2 + 22, y + 34,
+                            f"Clássico · {dict((d[0], d[1]) for d in DIFFS)[app._quick_diff()]}"
+                            " · sem escolher nada", 13, MUTED)
+                if sel:
+                    r.draw_text(cx + card_w / 2 - 22, y + ih / 2 - 8, "►", 16, (*col, 255))
+                continue
             r.draw_text(cx - card_w / 2 + 22, y + ih / 2 - 9, label, 18,
                         (255, 255, 255, 255) if sel else MUTED)
             if sel:
@@ -1285,10 +1545,10 @@ class WizardScene(IScene):
                        locked=[app._boss_locked(b[0]) for b in CLASSIC_BOSSES],
                        step=2, crumb=app._crumb()[:1])
         elif step == MENU_TEST:
-            self._menu([b[1] for b in TEST_BOSSES], "SEÇÃO DE TESTE",
-                       colors=[b[2] for b in TEST_BOSSES],
-                       descs=[[BOSS_INTROS.get(b[0], ("", ""))[1]]
-                             for b in TEST_BOSSES],
+            self._menu([GALLERY_ITEM[0]] + [b[1] for b in TEST_BOSSES], "SEÇÃO DE TESTE",
+                       colors=[GALLERY_ITEM[1]] + [b[2] for b in TEST_BOSSES],
+                       descs=[GALLERY_ITEM[2]] + [[BOSS_INTROS.get(b[0], ("", ""))[1]]
+                                                  for b in TEST_BOSSES],
                        on_confirm=self._test_boss_confirm, back_to="POP")
         elif step == MENU_SKILL:
             items = [n + (" +" if app.sel["skill_plus"] and k == self.cursor
@@ -1377,8 +1637,11 @@ class WizardScene(IScene):
         partida CLÁSSICA avulsa — nenhum boss aqui fica travado, é acesso
         direto pra testar sem replicar a condição especial."""
         app = self._app
+        if k == 0:                         # o primeiro item é a galeria
+            app.game_loop.push_scene(PatternGalleryScene(app))
+            return
         app.sel["mode"] = "classic"
-        app.sel["boss"] = TEST_BOSSES[k][0]
+        app.sel["boss"] = TEST_BOSSES[k - 1][0]
         self.step, self.cursor = MENU_SKILL, 0
 
     def _skill_confirm(self, k: int) -> None:
@@ -1636,8 +1899,10 @@ class RecordsScene(IScene):
         app = self._app
         app._update_dev_mode(delta_time)
         inp = app._input
-        if inp.is_action_pressed("back") or inp.is_action_pressed("confirm") \
-                or inp.is_action_pressed("move_left"):
+        if inp.is_action_pressed("confirm") or inp.is_action_pressed("move_right"):
+            app._play("ui_ok", 0.35)
+            app.game_loop.push_scene(ReplayListScene(app))
+        elif inp.is_action_pressed("back") or inp.is_action_pressed("move_left"):
             app.game_loop.pop_scene()
 
     def render(self, world, renderer) -> None:
@@ -1668,8 +1933,213 @@ class RecordsScene(IScene):
             r.draw_text(220, y, label, 16, (120, 120, 140, 255))
             r.draw_text(SCREEN_W - 220, y, value, 16, TXT, anchor="topright")
             r.draw_ui_rect(180, y + 32, SCREEN_W - 360, 1, (24, 24, 36, 255))
+        r.draw_text(cx, SCREEN_H - 70, "ENTER   ver replays", 16, GOLD,
+                    anchor="center")
         r.draw_text(cx, SCREEN_H - 44, "ESC   voltar ao menu principal", 14,
                     (35, 35, 50, 255), anchor="center")
+        app._render_dev_overlay()
+
+
+class ReplayListScene(IScene):
+    """REGISTROS › REPLAYS: a vitória mais rápida de cada modo + chefe +
+    dificuldade (`replays/melhores`) e as últimas 50 runs
+    (`replays/ultimas`), lidas do disco ao abrir. ENTER reproduz; replay de
+    outra versão/conteúdo abre como "histórico, não confere"."""
+
+    VISIBLE = 11
+
+    def __init__(self, app: "GameApp") -> None:
+        self._app = app
+        self.cursor = 0
+        base = app.files_dir / "replays" if app.files_dir is not None else None
+        self.entries = list_replays(base) if base is not None else []
+        self._msg = ""
+
+    def update(self, world, delta_time: float) -> None:
+        app = self._app
+        app._update_dev_mode(delta_time)
+        inp = app._input
+        n = len(self.entries)
+        if n and inp.is_action_pressed("move_up"):
+            self.cursor = (self.cursor - 1) % n
+            app._play("ui_move", 0.25)
+        if n and inp.is_action_pressed("move_down"):
+            self.cursor = (self.cursor + 1) % n
+            app._play("ui_move", 0.25)
+        if n and (inp.is_action_pressed("confirm") or inp.is_action_pressed("move_right")):
+            app._play("ui_ok", 0.35)
+            if not app._start_replay(self.entries[self.cursor].replay):
+                self._msg = "este replay não abre nesta versão (chefe ou arma que não existe mais)"
+            return
+        if inp.is_action_pressed("back") or inp.is_action_pressed("move_left"):
+            app.game_loop.pop_scene()
+
+    def _label(self, entry) -> tuple:
+        m = entry.replay.meta
+        boss = dict((b[0], b[1]) for b in BOSSES).get(m.get("boss", ""), "?")
+        mode = dict(MODES_SHORT).get(m.get("mode", ""), "?")
+        diff = dict((d[0], d[1]) for d in DIFFS).get(m.get("diff", ""), "?")
+        mm, ss = divmod(int(entry.replay.duration), 60)
+        res = {"win": "VITÓRIA", "lose": "DERROTA", "abandon": "ABANDONO"}.get(
+            m.get("outcome", ""), "?")
+        where = mode if m.get("mode") != "classic" else boss
+        left = f"{'★ ' if entry.best else ''}{where} · {diff} · {m.get('weapon', '?').upper()}"
+        hist = "  (histórico)" if is_historical(entry.replay, self._app._content) else ""
+        return left, f"{res}  {mm:02d}:{ss:02d}{hist}"
+
+    def render(self, world, renderer) -> None:
+        app = self._app
+        r = app._r
+        cx = SCREEN_W / 2
+        r.draw_text(cx, 80, "REPLAYS", 40, GOLD, anchor="center")
+        r.draw_ui_rect(180, 140, SCREEN_W - 360, 1, (50, 50, 20, 255))
+        if not self.entries:
+            r.draw_text(cx, 260, "Nenhum replay guardado ainda.", 18, MUTED, anchor="center")
+            r.draw_text(cx, 292, "Cada run termina em replays/ultimas, ao lado do save.", 14,
+                        MUTED, anchor="center")
+        first = max(0, min(self.cursor - self.VISIBLE // 2, len(self.entries) - self.VISIBLE))
+        for row, k in enumerate(range(first, min(first + self.VISIBLE, len(self.entries)))):
+            y = 160 + row * 40
+            sel = k == self.cursor
+            if sel:
+                r.draw_ui_rect(180, y - 4, SCREEN_W - 360, 34, (22, 22, 40, 255))
+            left, right = self._label(self.entries[k])
+            col = (255, 255, 255, 255) if sel else MUTED
+            r.draw_text(200, y, left, 15, col)
+            r.draw_text(SCREEN_W - 200, y, right, 15, col, anchor="topright")
+        if self._msg:
+            r.draw_text(cx, SCREEN_H - 96, self._msg, 14, RED, anchor="center")
+        r.draw_text(cx, SCREEN_H - 44,
+                    "W/S navegar  ·  ENTER ver  ·  ESC voltar   (★ = vitória mais rápida)",
+                    14, (35, 35, 50, 255), anchor="center")
+        app._render_dev_overlay()
+
+
+def gallery_catalog(data: GameData) -> list:
+    """(pattern_id, nome do padrão, chefe que o usa, fase) para cada padrão
+    que algum chefe usa, na ordem de `patterns.json` -- o chefe/fase é a
+    primeira ocorrência (é onde o padrão é tocado na galeria)."""
+    host: dict = {}
+    for bdef in data.bosses.values():
+        for k, ph in enumerate(bdef.phases):
+            for em in ph.emitters:
+                host.setdefault(int(em[0]), (bdef.name, k))
+    return [(pid, pat.name) + host[pid] for pid, pat in data.patterns.items()
+            if pid in host]
+
+
+class PatternGalleryScene(IScene):
+    """SEÇÃO DE TESTE › GALERIA DE PADRÕES: um padrão por vez, sozinho e em
+    loop, no chefe e na fase onde ele aparece primeiro -- o chefe fica
+    invulnerável e só com os emitters daquele padrão, o jogador fica
+    invulnerável (anda e atira normalmente), e a hitbox e o raio de graze
+    ficam sempre à vista. ←/→ trocam de padrão, R recomeça, ESC volta.
+    É para revisar os padrões em uma tarde (injustos, sem aviso, ilegíveis);
+    gimmicks que dependem de tempo de fase podem não aparecer iguais."""
+
+    def __init__(self, app: "GameApp", index: int = 0) -> None:
+        self._app = app
+        self.catalog = gallery_catalog(app._data)
+        self.index = index % len(self.catalog)
+        self.t = 0.0
+        self._load()
+
+    @property
+    def current(self) -> tuple:
+        return self.catalog[self.index]
+
+    def _load(self) -> None:
+        app = self._app
+        pid, _, host, phase = self.current
+        world = build_world(app._data, app._input, boss_name=host,
+                            weapon_name="padrao", skill_name="none",
+                            difficulty=app.sel.get("diff", "normal"))
+        bdef = app._data.bosses[sid(host)]
+        bp = world.get_pool("boss")
+        if phase > 0 and bp.count:          # leva o chefe até a fase do padrão
+            bv = bp.active_view()
+            bv["hp"][0] = bv["max_hp"][0] * max(0.001, bdef.phases[phase - 1].hp_above - 0.005)
+            for _ in range(len(bdef.phases)):
+                if int(bp.active_view()["phase_idx"][0]) >= phase:
+                    break
+                world.step(1 / 60)
+        self._isolate(world)
+        eb = world.get_pool("enemy_bullet")       # o que a subida de fase soltou
+        for h in eb.active_view()["self"][: eb.count].tolist():
+            world.destroy_entity(int(h))
+        self.t = 0.0
+        app._screen_shake = ScreenShake()
+        app._particles = ParticleStorage(capacity=1024)
+        app._r.set_camera_offset(0.0, 0.0)
+        app._reset_graze_feedback(world)
+        app.game_loop.replace_world(world)
+
+    def _isolate(self, world) -> None:
+        """Só os emitters do padrão atual; chefe e jogador invulneráveis."""
+        pid = self.current[0]
+        ep = world.get_pool("emitter")
+        if ep.count:
+            ev = ep.active_view()
+            doomed = [int(ev["self"][k]) for k in range(ep.count)
+                      if int(ev["pattern_id"][k]) != pid]
+            for h in doomed:
+                world.destroy_entity(h)
+        bp = world.get_pool("boss")
+        if bp.count:
+            bv = bp.active_view()
+            bv["invuln"][: bp.count] = 1
+            bv["hp"][: bp.count] = np.maximum(bv["hp"][: bp.count], 1.0)
+        pl = world.get_pool("player")
+        if pl.count:
+            pl.active_view()["invuln_t"][: pl.count] = 999.0
+
+    def update(self, world, delta_time: float) -> None:
+        app = self._app
+        app._update_dev_mode(delta_time)
+        inp = app._input
+        if inp.is_action_pressed("back"):
+            app._r.set_camera_offset(0.0, 0.0)
+            app.game_loop.pop_scene()
+            return
+        step = (1 if inp.is_action_pressed("gallery_next") else 0) - \
+            (1 if inp.is_action_pressed("gallery_prev") else 0)
+        if step or inp.is_action_pressed("to_menu"):
+            self.index = (self.index + step) % len(self.catalog)
+            app._play("ui_move", 0.25)
+            self._load()
+            return
+        self._isolate(world)
+        world.step(delta_time)
+        self.t += delta_time
+        app._graze_feedback(world, delta_time)
+        app._pump_sfx()
+        app._drain_particle_requests(delta_time)
+
+    def render(self, world, renderer) -> None:
+        app = self._app
+        r = app._r
+        app._render_world()
+        app._render_particles()
+        xy = app._player_xy()
+        if xy is not None:
+            r.draw_ui_circle(xy[0], xy[1], PLAYER_GRAZE_R, (255, 240, 140, 150), 1)
+            r.draw_ui_circle(xy[0], xy[1], PLAYER_HIT_R, (0, 255, 200, 200), 0)
+        if app.graze_flash_t > 0.0:
+            app._render_graze_ring(app.graze_flash_t / GRAZE_FLASH_T)
+        pid, name, host, phase = self.current
+        pat = app._data.patterns[pid]
+        r.draw_ui_rect(0, 0, SCREEN_W, 58, (8, 8, 14, 200))
+        r.draw_text(14, 8, f"GALERIA  {self.index + 1}/{len(self.catalog)}   {name}",
+                    18, GOLD)
+        info = (f"{host} · fase {phase + 1} · {pat.emit} · {pat.count} bala(s) · "
+                f"{pat.speed:.0f} px/s · período {pat.period:.2f} s")
+        if pat.warmup > 0.0:
+            info += f" · aviso {pat.warmup:.2f} s"
+        info += f"   ·   {self.t:4.1f} s"
+        r.draw_text(14, 34, info, 13, MUTED)
+        r.draw_text(SCREEN_W / 2, SCREEN_H - 22,
+                    "←/→ trocar padrão  ·  R recomeçar  ·  WASD mover  ·  ESC voltar",
+                    13, MUTED, anchor="center")
         app._render_dev_overlay()
 
 
@@ -1755,6 +2225,10 @@ class BulletHellGameplayScene(IScene):
         world.step(delta_time)
         if app.replay.wants_hash():
             app.replay.record_hash(world_state_hash(world, REPLAY_HASH_POOLS))
+        if app.dev_mode:
+            app._run_dev = True
+        app._track_damage(world, delta_time)
+        app._graze_feedback(world, delta_time)
         app._pump_sfx()
         app._apply_shake(delta_time)
         app._drain_particle_requests(delta_time)
@@ -1813,6 +2287,7 @@ class ReplayScene(IScene):
         world.step(dt)
         if ri.wants_hash():
             ri.verify(world_state_hash(world, REPLAY_HASH_POOLS))
+        app._graze_feedback(world, dt)
         app._pump_sfx()
         app._apply_shake(dt)
         app._drain_particle_requests(dt)
@@ -1842,11 +2317,19 @@ class EndScreenScene(IScene):
         self._app = app
         self._beneath = beneath
         self.which = which
+        self._from_file = isinstance(beneath, ReplayScene) and app._replay_from_file
 
     def update(self, world, delta_time: float) -> None:
         app = self._app
         app._update_dev_mode(delta_time)
         inp = app._input
+        if self._from_file:                # replay aberto da lista
+            if inp.is_action_pressed("move_up"):
+                app._start_replay(app._replay_current)
+            elif inp.is_action_pressed("to_menu") or inp.is_action_pressed("back"):
+                app.game_loop.reset_scenes(MainMenuScene(app))
+                app.game_loop.push_scene(ReplayListScene(app))
+            return
         if inp.is_action_pressed("retry"):
             app.start_game()
         elif bool(app.replay) and inp.is_action_pressed("move_up"):
@@ -1872,7 +2355,9 @@ class EndScreenScene(IScene):
                         f"* NOVA CONQUISTA: {name}", 17, GOLD, anchor="center")
         has_replay = bool(app.replay)
         hint = "T  jogar de novo      R  menu"
-        if has_replay:
+        if self._from_file:
+            hint = "W  ver de novo      ESC  voltar à lista"
+        elif has_replay:
             hint = "T  jogar de novo      W  ver replay      R  menu"
         r.draw_text(SCREEN_W / 2, 500, hint, 18, MUTED, anchor="center")
         app._render_dev_overlay()
@@ -1888,4 +2373,6 @@ _SCENE_STATE = {
     SettingsScene: MENU_SETTINGS,
     BulletHellGameplayScene: PLAYING,
     ReplayScene: REPLAYING,
+    ReplayListScene: MENU_REPLAYS,
+    PatternGalleryScene: MENU_GALLERY,
 }

@@ -5,8 +5,8 @@ Uso (de dentro de .build_venv, ver tools/build_exes.ps1):
     pyinstaller packaging/ecs.spec --noconfirm
 
 A engine deve estar instalada NO INTERPRETADOR QUE RODA O PYINSTALLER —
-via `pip install wheels/ouroboros_engine-*.whl` num venv limpo (ver
-tools/build_engine_wheel.ps1 + requirements-build.txt). Rodar isto com
+via a tag de requirements-engine.txt (instalação normal) num venv limpo
+(ver tools/build_exes.ps1 + requirements-build.txt). Rodar isto com
 o Python de desenvolvimento (que só vê a engine via editable install
 ou via o sys.path.insert de bullethell/__init__.py) NÃO é suportado —
 pip install -e usa um finder de import que o modulegraph do PyInstaller

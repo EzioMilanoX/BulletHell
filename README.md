@@ -25,8 +25,8 @@ O que mudou em cada versão: [CHANGELOG.md](CHANGELOG.md).
 - Python 3.12+ (desenvolvido em 3.14)
 - pygame-ce e numpy (ver `requirements.txt`)
 - a OuroborosEngine: o repo-irmão `../OuroborosEngine` (entra no
-  `sys.path` sozinho, ver `bullethell/__init__.py`) **ou** o wheel
-  versionado — `pip install wheels/ouroboros_engine-*.whl`
+  `sys.path` sozinho, ver `bullethell/__init__.py`) **ou** a versão
+  fixada por tag — `pip install -r requirements-engine.txt`
 
 ## Como rodar
 
@@ -65,12 +65,27 @@ No Windows também dá para usar o `run.bat` (repassa os argumentos).
 - **Mutadores** de run (Predador, Fantasma, Canhão de Vidro,
   Claustrofobia, Horda, Berserker)
 - **Conquistas, registros e progressão** persistentes (`save_ecs.json`,
-  criado na primeira execução), **replay** da última run
+  criado na primeira execução), **replays** guardados em `replays/` ao lado
+  do save (as últimas 50 runs e a vitória mais rápida de cada chefe; em
+  REGISTROS, ENTER abre a lista)
 - **Dev mode** (sequência secreta) — cheats e a "SEÇÃO DE TESTE" no menu
   principal, com acesso direto a qualquer boss difícil de alcançar
 
 A documentação completa de mecânicas e balanceamento está em
 [`docs.html`](docs.html) — abra no navegador.
+
+## Replays e ferramentas
+
+```bash
+python main_ecs.py --verify-replay replays/ultimas/<arquivo>.json   # confere sem janela
+python main_ecs.py --render-video <replay>.json saida.mp4 --inicio 5 --fim 35 --titulo "..."
+python tools/mortes_por_padrao.py mortes.jsonl   # padrões que mais tiram vida por minuto
+```
+
+O `--verify-replay` sai com 0 se o replay conferir até o fim e com 1 (e o
+quadro exato) se divergir. O `--render-video` precisa do FFmpeg no PATH.
+Replays de runs reais em `tests/replays/` viram teste de regressão (ver o
+README da pasta).
 
 ## Estrutura
 
@@ -83,8 +98,8 @@ bullethell/        # o jogo (ver bullethell/MIGRATION.md)
   data/*.json      #   bosses, padrões, armas, skills, ondas, sfx, input
 tests/             # suíte pytest headless (ver tests/conftest.py)
 packaging/         # spec do PyInstaller (ver INSTALL.md)
-tools/             # scripts de build do .exe e do wheel da engine
-wheels/            # wheel versionado da OuroborosEngine (CI/build)
+tools/             # script de build do .exe e notas de release
+requirements-engine.txt  # a OuroborosEngine fixada por tag (CI/build)
 ```
 
 ## Testes e lint

@@ -7,38 +7,14 @@
     exatamente o venv de dev que tem o problema de editable
     install/sys.path hack que confunde o PyInstaller, ver
     requirements-build.txt e packaging/ecs.spec), instala as
-    dependencias pinadas + o wheel local da engine, e roda o
-    PyInstaller com packaging/ecs.spec.
-
-.PARAMETER SkipWheelRebuild
-    Nao regera wheels/ouroboros_engine-*.whl -- usa o que ja esta
-    versionado no repo. Use isto se o repo-irmao OuroborosEngine nao
-    estiver presente no disco (o wheel commitado ja e suficiente).
+    dependencias pinadas + a engine pela tag de requirements-engine.txt
+    (instalacao normal, do GitHub), e roda o PyInstaller com
+    packaging/ecs.spec.
 #>
-param(
-    [switch]$SkipWheelRebuild
-)
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
-
-if (-not $SkipWheelRebuild) {
-    $engineRoot = Join-Path $repoRoot "..\OuroborosEngine"
-    if (Test-Path $engineRoot) {
-        Write-Host "== Rebuildando wheel da engine =="
-        & (Join-Path $PSScriptRoot "build_engine_wheel.ps1")
-    } else {
-        Write-Host "Repo-irmao OuroborosEngine nao encontrado em $engineRoot -- usando o wheel ja versionado em wheels/."
-    }
-}
-
-$wheel = Get-ChildItem "$repoRoot\wheels\ouroboros_engine-*.whl" -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-if (-not $wheel) {
-    throw "Nenhum wheel em wheels/ -- rode tools\build_engine_wheel.ps1 primeiro (precisa do repo-irmao OuroborosEngine)."
-}
-Write-Host "Wheel: $($wheel.Name)"
 
 Write-Host "== Recriando .build_venv =="
 $venvDir = Join-Path $repoRoot ".build_venv"

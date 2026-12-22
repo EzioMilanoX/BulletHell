@@ -1,0 +1,6 @@
+# A OuroborosEngine (repo irmao, nao esta no PyPI), fixada por tag -- o mesmo jeito dos outros
+# jogos. Instalacao normal (nao editavel), entao o PyInstaller enxerga os arquivos de verdade.
+# Usado pelo CI, pelo release e pelo build do .exe (requirements-build.txt). Em desenvolvimento
+# a engine entra no sys.path sozinha a partir de ../OuroborosEngine (bullethell/__init__.py).
+# Subir a engine = trocar a tag aqui (e conferir com tools/testar_jogos.ps1 da engine).
+ouroboros-engine @ git+https://github.com/EzioMilanoX/OuroborosEngine.git@v0.6.1

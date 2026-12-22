@@ -9,9 +9,8 @@ pygame-ce==2.5.7
 numpy>=2.4
 pyinstaller==6.21.0
 
-# Wheel local da engine (repo-irmão, não está no PyPI) — gerado por
-# tools/build_engine_wheel.ps1, versionado em wheels/ pra o build ficar
-# reproduzível mesmo sem o repo-irmão no disco. NÃO instalar via
-# `pip install -e ../OuroborosEngine` pra este fim — editable install
-# usa um finder de import que o PyInstaller não enxerga como pasta real.
-wheels/ouroboros_engine-0.4.0-py3-none-any.whl
+# A engine (repo-irmão, não está no PyPI), fixada por tag em
+# requirements-engine.txt — instalação normal, com arquivos reais. NÃO
+# instalar via `pip install -e ../OuroborosEngine` pra este fim — editable
+# install usa um finder de import que o PyInstaller não enxerga como pasta real.
+-r requirements-engine.txt

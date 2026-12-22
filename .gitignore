@@ -6,6 +6,10 @@ __pycache__/
 # Dados locais do jogador (progresso pessoal, não versionar)
 save.json
 save_ecs.json
+# replays de cada run e o registro de dano (gravados ao lado do save);
+# os replays de referência dos testes ficam em tests/replays/, versionados
+/replays/
+mortes.jsonl
 # backups do save (save_ecs.json.bak automático + cópias manuais tipo
 # save_ecs.json.beforefix.bak) e o .tmp da escrita atômica (SaveFile)
 *.bak

@@ -13,6 +13,11 @@ Controles: WASD move · ESPAÇO atira · SHIFT habilidade · 1-0 troca arma
 Menus:     W/S navegar · D/ENTER confirmar · A/ESC voltar
            ESPAÇO alterna variante+ (telas de habilidade/arma)
 Fim de run: T joga de novo · R volta ao menu
+
+Replays (ver bullethell/replays.py e bullethell/video.py):
+    python main_ecs.py --verify-replay replays/ultimas/<arquivo>.json
+    python main_ecs.py --render-video <replay>.json saida.mp4 [--inicio S] [--fim S]
+                       [--titulo "texto"] [--ffmpeg caminho]
 """
 import argparse
 import sys
@@ -117,7 +122,28 @@ def main() -> None:
                     choices=["none", "dash", "parry", "focus", "emp", "blink",
                              "overclock", "shield", "timedil"])
     ap.add_argument("--mutators", default="")
+    ap.add_argument("--verify-replay", metavar="ARQUIVO",
+                    help="reproduz o replay sem janela, confere os hashes e sai: "
+                         "0 = conferiu, 1 = dessincronizou (diz o quadro), 2 = inválido")
+    ap.add_argument("--render-video", nargs=2, metavar=("REPLAY", "SAIDA"),
+                    help="renderiza o replay num vídeo a 60 FPS pelo FFmpeg")
+    ap.add_argument("--inicio", type=float, default=0.0,
+                    help="--render-video: começa neste segundo de jogo")
+    ap.add_argument("--fim", type=float, default=None,
+                    help="--render-video: termina neste segundo de jogo")
+    ap.add_argument("--titulo", default="",
+                    help="--render-video: título nos últimos 4 s do vídeo")
+    ap.add_argument("--ffmpeg", default="ffmpeg", help="--render-video: o executável do FFmpeg")
     args = ap.parse_args()
+
+    if args.verify_replay:
+        from bullethell.replays import verify_file
+        sys.exit(verify_file(args.verify_replay))
+    if args.render_video:
+        from bullethell.video import render_video
+        sys.exit(render_video(args.render_video[0], args.render_video[1],
+                              start=args.inicio, end=args.fim, title=args.titulo,
+                              ffmpeg=args.ffmpeg))
 
     from ouroboros.adapters.pygame_backend.pygame_audio_engine import PygameAudioEngine
     from ouroboros.adapters.pygame_backend.pygame_input_provider import PygameInputProvider
@@ -138,7 +164,11 @@ def main() -> None:
     input_provider = PygameInputProvider()
     input_provider.load_bindings(str(DATA_DIR / "input_bindings.json"))
     audio = PygameAudioEngine()
-    app = GameApp(renderer, input_provider, audio, data, save_data=save)
+    # replays/ e mortes.jsonl ficam ao lado do save; JOGAR AGORA em destaque
+    # enquanto o save não tem nenhuma run (primeira abertura)
+    app = GameApp(renderer, input_provider, audio, data, save_data=save,
+                  files_dir=_APP_DIR)
+    app.quick_play = int(save.get("runs", 0)) == 0
 
     # GameLoop (ROADMAP M8c) e quem possui o loop principal agora, nao mais
     # GameApp.run(). Precisa de um World logo de cara -- este placeholder

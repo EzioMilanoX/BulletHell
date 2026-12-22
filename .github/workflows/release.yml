@@ -10,9 +10,8 @@ name: Release
 # 4. cria a Release da tag com o .zip como asset e as notas do CHANGELOG.
 #
 # O repo-irmao OuroborosEngine nao existe neste runner — tanto o pytest
-# quanto o build_exes.ps1 usam o wheel ja versionado em wheels/ (o script
-# testa ..\OuroborosEngine, nao acha e pula o rebuild). Isso e o motivo
-# de termos comitado o wheel em vez de so depender do repo-irmao.
+# quanto o build_exes.ps1 instalam a engine do GitHub pela tag fixada em
+# requirements-engine.txt (o repo da engine e publico).
 
 on:
   push:
@@ -43,7 +42,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install -r requirements.txt pytest
-          python -m pip install (Get-Item wheels\ouroboros_engine-*.whl).FullName
+          python -m pip install -r requirements-engine.txt
           python -m pytest -q
 
       - name: Builda o .exe (venv limpo + PyInstaller)

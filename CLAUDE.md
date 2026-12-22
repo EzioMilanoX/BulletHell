@@ -16,10 +16,10 @@ python main_ecs.py                 # ponto de entrada (ou run.bat); --play --bos
 pytest                             # headless, ~20 s
 ruff check .                       # só pyflakes ("F"), ver ruff.toml
 ```
-A engine entra no `sys.path` sozinha (`bullethell/__init__.py`) a partir do repo irmão. O CI
-e o build do `.exe` usam o wheel versionado em `wheels/` (commit em `wheels/ENGINE_COMMIT.txt`):
-se o jogo passar a usar algo novo da engine, rebuild com `tools/build_engine_wheel.ps1`
-depois do commit da engine, e commite o wheel.
+A engine entra no `sys.path` sozinha (`bullethell/__init__.py`) a partir do repo irmão. O CI,
+o release e o build do `.exe` instalam a engine do GitHub pela tag de `requirements-engine.txt`
+(o mesmo jeito dos outros jogos): se o jogo passar a usar algo novo da engine, ele só vai para
+o CI depois do release da engine, trocando a tag ali.
 
 ## Mapa
 - `main_ecs.py` — argumentos, save (`save_ecs.json` ao lado do exe, atômico pelo `SaveFile`),
@@ -27,7 +27,9 @@ depois do commit da engine, e commite o wheel.
 - `bullethell/composition.py` — monta o World (pools, arquétipos, sistemas).
 - `bullethell/game_systems.py` — os `ISystem` do jogo, vetorizados.
 - `bullethell/scenes.py` — menus, gameplay, fim de run, **replay** (`REPLAY_ACTIONS`,
-  `REPLAY_HASH_POOLS`), dev mode.
+  `REPLAY_HASH_POOLS`), lista de replays, galeria de padrões, dev mode.
+- `bullethell/replays.py` — replays em arquivo (`replays/ultimas`, `replays/melhores`), meta,
+  hash do conteúdo e `--verify-replay`; `bullethell/video.py` — `--render-video` (FFmpeg).
 - `bullethell/data/*.json` — bosses, padrões, armas, skills, ondas, sfx, input.
 - `docs.html` — documentação de mecânicas (abrir no navegador).
 
@@ -40,6 +42,8 @@ de `REPLAY_HASH_POOLS` a cada 60 quadros. Regras para não quebrar replays:
 - `REPLAY_ACTIONS`: só acrescentar no fim (a ordem é o formato).
 - Ação nova lida no gameplay precisa entrar em `REPLAY_ACTIONS`, senão o replay não a vê.
 - Estado mudado fora do input (godmode, cheats) dessincroniza — e o replay avisa.
+- `tests/replays/*.json` são runs reais conferidas até o fim por `test_replays_reais.py`:
+  quebrou = o comportamento mudou (bug, ou regravar com o motivo no commit).
 
 ## Regras de trabalho
 - Mudança de comportamento compartilhado (render, input, áudio, replay, save) começa na

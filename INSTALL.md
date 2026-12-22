@@ -78,23 +78,19 @@ manual — e nenhuma das duas funciona bem com o PyInstaller:
   o `modulegraph` às vezes não consegue seguir esse finder e o pacote
   fica de fora do bundle, silenciosamente.
 
-A solução usada aqui: buildar um **wheel de verdade** da engine a
-partir de um commit conhecido do repo-irmão (arquivos reais, sem
-finder), instalar ele **não-editável** num venv limpo, e só então
+A solução usada aqui: instalar a engine **não-editável** (arquivos
+reais, sem finder) num venv limpo, a partir da tag fixada em
+`requirements-engine.txt` (o repo da engine é público), e só então
 rodar o PyInstaller nesse venv. Isso deixa o build reproduzível mesmo
-que o repo-irmão não esteja no disco de quem for buildar (o wheel já
-fica versionado em `wheels/`).
+que o repo-irmão não esteja no disco de quem for buildar — e é o mesmo
+jeito que os outros jogos da engine usam para fixá-la.
 
 ### Passo a passo
 
 ```powershell
-# 1. (opcional) rebuildar o wheel da engine a partir do repo-irmão —
-#    só precisa disso se OuroborosEngine tiver mudado. Sem o repo-irmão
-#    no disco, pule este passo: o wheel já versionado em wheels/ basta.
-.\tools\build_engine_wheel.ps1
-
-# 2. buildar o .exe (cria um venv limpo em .build_venv, instala
-#    requirements-build.txt e roda o PyInstaller com packaging/ecs.spec)
+# buildar o .exe (cria um venv limpo em .build_venv, instala
+# requirements-build.txt — com a engine pela tag — e roda o PyInstaller
+# com packaging/ecs.spec)
 .\tools\build_exes.ps1
 ```
 
@@ -103,8 +99,8 @@ Resultado em `dist/`: `BulletHell.exe`.
 ### Ou deixa o CI buildar
 
 `git push` numa tag `vX.Y.Z` roda `.github/workflows/release.yml`: roda
-a suíte pytest, faz exatamente o passo 2 acima (sem precisar do
-repo-irmão — usa o wheel já versionado) e publica
+a suíte pytest, faz exatamente o passo acima (sem precisar do
+repo-irmão — instala a engine pela tag) e publica
 `BulletHell-vX.Y.Z-win64.zip` como asset da Release, com as notas da
 seção correspondente do [CHANGELOG.md](CHANGELOG.md).
 `.github/workflows/ci.yml` roda `ruff check .` + `pytest` em todo
@@ -115,8 +111,7 @@ push/PR pra `main` (não builda `.exe`, só valida que nada quebrou).
 ```
 packaging/ecs.spec            # spec do PyInstaller — main_ecs.py + bullethell/data, com a engine
 requirements-build.txt        # deps pinadas do venv de build (não confundir com requirements.txt, que é pra dev)
-wheels/ouroboros_engine-*.whl # wheel versionado da engine (ver ENGINE_COMMIT.txt ao lado)
-tools/build_engine_wheel.ps1  # gera o wheel a partir do repo-irmão
+requirements-engine.txt       # a engine fixada por tag (CI, release e build)
 tools/build_exes.ps1          # orquestra venv + PyInstaller
 .github/workflows/ci.yml      # lint + pytest em todo push/PR
 .github/workflows/release.yml # pytest + build + publish automático em tag vX.Y.Z

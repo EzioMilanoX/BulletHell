@@ -7,8 +7,11 @@ name: CI
 # test: a suite pytest inteira (tests/) — headless, backends null da
 # engine + driver SDL "dummy" (o conftest.py seta SDL_VIDEODRIVER/
 # SDL_AUDIODRIVER antes do primeiro import do pygame). Roda em Linux
-# mesmo o jogo sendo Windows-first: nada aqui abre janela de verdade, e o
-# wheel da engine (wheels/*.whl) e "py3-none-any" (puro Python).
+# mesmo o jogo sendo Windows-first: nada aqui abre janela de verdade, e a
+# engine (puro Python) vem do GitHub pela tag de requirements-engine.txt.
+# Roda em Linux e Windows: os replays de referência (tests/replays/) conferem
+# o hash do estado quadro a quadro, e diferença de ponto flutuante entre
+# sistemas apareceria ali.
 
 on:
   push:
@@ -28,7 +31,11 @@ jobs:
       - run: ruff check .
 
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     env:
       SDL_VIDEODRIVER: dummy
       SDL_AUDIODRIVER: dummy
@@ -39,11 +46,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Instala dependencias (pygame-ce, numpy, wheel local da engine)
+      - name: Instala dependencias (pygame-ce, numpy, a engine pela tag)
         run: |
           pip install -r requirements.txt
           pip install pytest
-          pip install wheels/ouroboros_engine-*.whl
+          pip install -r requirements-engine.txt
 
       - name: pytest
         run: pytest -q

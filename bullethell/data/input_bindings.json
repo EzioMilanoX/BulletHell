@@ -21,6 +21,8 @@
   "back": "KEY_ESCAPE",
   "retry": "KEY_T",
   "to_menu": "KEY_R",
+  "gallery_prev": "KEY_LEFT",
+  "gallery_next": "KEY_RIGHT",
   "cheat_unlock": "KEY_F9",
   "cheat_wipe": "KEY_F10",
   "cheat_kill": "KEY_F5",

@@ -3,6 +3,30 @@
 O que mudou em cada versão, do ponto de vista de quem joga. Detalhes
 técnicos de cada fase ficam em `bullethell/MIGRATION.md`.
 
+## Ainda sem versão
+
+- **Replays guardados:** cada run vira um arquivo em `replays/ultimas/`, ao
+  lado do save (as últimas 50), e a vitória mais rápida de cada modo, chefe e
+  dificuldade fica em `replays/melhores/`. Em REGISTROS, ENTER abre a lista de
+  replays. Um replay de outra versão do jogo abre como **REPLAY (HISTÓRICO,
+  NÃO CONFERE)**.
+- **Trocar de arma no meio da run não quebra mais o replay** (as teclas 1-0
+  não eram gravadas e o replay dessincronizava).
+- **Graze que se ouve:** um estalo curto ao raspar numa bala e o anel de
+  graze piscando em volta da nave. Com a habilidade FOCO segurada, a hitbox
+  aparece.
+- **JOGAR AGORA:** na primeira vez que o jogo abre, o menu oferece uma
+  partida direta (Clássico, arma e habilidade padrão) sem passar pelo
+  assistente.
+- O jogo anota cada dano em `mortes.jsonl` (chefe, fase, padrão ativo,
+  dificuldade, arma); `python tools/mortes_por_padrao.py` mostra os padrões
+  que mais tiram vida por minuto de tela.
+- Para quem desenvolve: `python main_ecs.py --verify-replay arquivo` confere
+  um replay sem janela (sai com 0 ou diz o quadro em que divergiu),
+  `--render-video replay saida.mp4` grava o replay em vídeo pelo FFmpeg, os
+  replays de `tests/replays/` viram teste e o CI roda em Linux e Windows. A
+  seção de teste ganhou uma galeria de padrões.
+
 ## v2.1.0 (2026-11-26)
 
 - **Replay mais confiável:** o "W — ver replay" do fim da run agora usa o
